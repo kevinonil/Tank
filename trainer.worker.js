@@ -15,14 +15,38 @@ function delay(ms){return new Promise(resolve=>setTimeout(resolve,ms))}
 function rectHit(x,y,r){return x<r.x+ r.w+13&&x>r.x-13&&y<r.y+r.h+13&&y>r.y-13}
 function los(x1,y1,x2,y2,obs){let d=Math.hypot(x2-x1,y2-y1),n=Math.ceil(d/8);for(let i=1;i<n;i++){let x=x1+(x2-x1)*i/n,y=y1+(y2-y1)*i/n;if(obs.some(r=>x>r.x&&x<r.x+r.w&&y>r.y&&y<r.y+r.h))return false}return true}
 function obs(s,e,ob){let dx=e.x-s.x,dy=e.y-s.y,d=Math.hypot(dx,dy),angle=norm(Math.atan2(dy,dx)-s.turret);return [Math.cos(s.angle),Math.sin(s.angle),Math.cos(s.turret),Math.sin(s.turret),Math.cos(angle),Math.sin(angle),clamp(d/700,0,1),s.hp/2,e.hp/2,s.vx/3,s.vy/3,los(s.x,s.y,e.x,e.y,ob)?1:0]}
-function newTank(x,y){return{x,y,angle:rand(-Math.PI,Math.PI),turret:0,hp:2,vx:0,vy:0,cool:0}}
+function newTank(x,y){return{x,y,angle:rand(-Math.PI,Math.PI),turret:0,hp:2,vx:0,vy:0,cool:0,strafeDir:Math.random()<.5?-1:1,decisionTimer:0}}
 async function simulate(emit,paced=false){let ob=walls(),p=newTank(105,260),e=newTank(695,260),bul=[],total=0,steps=0,done=false,terminal=0,episodeReward=0,lastSeen=null;
 while(!done&&steps<1400){steps++;p.cool=Math.max(0,p.cool-1);e.cool=Math.max(0,e.cool-1);let s=obs(p,e,ob),a=act(s,true);let r=-.002;
 if(a===1||a===8){p.vx+=Math.cos(p.angle)*.16;p.vy+=Math.sin(p.angle)*.16}else if(a===2||a===9){p.vx-=Math.cos(p.angle)*.12;p.vy-=Math.sin(p.angle)*.12}else if(a===3)p.angle-=.09;else if(a===4)p.angle+=.09;else if(a===5)p.turret-=.11;else if(a===6)p.turret+=.11;
 if(a===7||a===8||a===9){let dx=e.x-p.x,dy=e.y-p.y;if(los(p.x,p.y,e.x,e.y,ob)){p.turret=norm(Math.atan2(dy,dx)-p.angle);if(p.cool===0){bul.push({x:p.x+Math.cos(p.angle+p.turret)*18,y:p.y+Math.sin(p.angle+p.turret)*18,vx:Math.cos(p.angle+p.turret)*5,vy:Math.sin(p.angle+p.turret)*5,owner:0});p.cool=35}}else r-=.02}
 p.vx*=.91;p.vy*=.91;const oldPX=p.x,oldPY=p.y;p.x=clamp(p.x+p.vx,18,W-18);if(ob.some(o=>rectHit(p.x,p.y,o))){p.x=oldPX;p.vx=0;r-=.03}p.y=clamp(p.y+p.vy,18,H-18);if(ob.some(o=>rectHit(p.x,p.y,o))){p.y=oldPY;p.vy=0;r-=.03}
-let dx=p.x-e.x,dy=p.y-e.y,d=Math.hypot(dx,dy);if(los(e.x,e.y,p.x,p.y,ob)){let desired=Math.atan2(dy,dx);e.angle=norm(e.angle+clamp(norm(desired-e.angle),-.045,.045));e.turret=norm(Math.atan2(dy,dx)-e.angle);if(d>145){e.vx+=Math.cos(e.angle)*.055;e.vy+=Math.sin(e.angle)*.055}else{e.vx+=Math.cos(e.angle+1.5)*.045;e.vy+=Math.sin(e.angle+1.5)*.045}if(e.cool===0&&d<430){bul.push({x:e.x+Math.cos(e.angle+e.turret)*18,y:e.y+Math.sin(e.angle+e.turret)*18,vx:Math.cos(e.angle+e.turret)*4.3,vy:Math.sin(e.angle+e.turret)*4.3,owner:1});e.cool=54}}else{e.angle=norm(e.angle+.025);e.vx+=Math.cos(e.angle)*.025}
-e.vx*=.93;e.vy*=.93;const oldEX=e.x,oldEY=e.y;e.x=clamp(e.x+e.vx,18,W-18);if(ob.some(o=>rectHit(e.x,e.y,o))){e.x=oldEX;e.vx=0}e.y=clamp(e.y+e.vy,18,H-18);if(ob.some(o=>rectHit(e.x,e.y,o))){e.y=oldEY;e.vy=0}
+let dx=p.x-e.x,dy=p.y-e.y,d=Math.hypot(dx,dy),canSee=los(e.x,e.y,p.x,p.y,ob);
+e.decisionTimer--;
+if(e.decisionTimer<=0){e.strafeDir=Math.random()<.5?-1:1;e.decisionTimer=45+Math.floor(Math.random()*55)}
+// Predict the learner's position when the shell arrives, rather than aiming at its current position.
+const leadTime=clamp(d/6.4,0,24),aimX=p.x+p.vx*leadTime,aimY=p.y+p.vy*leadTime;
+const aimAngle=Math.atan2(aimY-e.y,aimX-e.x);
+let desiredX=0,desiredY=0;
+// Keep an effective firing distance while continuously changing angle of approach.
+const radialX=dx/(d||1),radialY=dy/(d||1),tangentX=-radialY*e.strafeDir,tangentY=radialX*e.strafeDir;
+const radialWeight=d>285?1.0:d<175?-1.15:.12;
+desiredX=radialX*radialWeight+tangentX*.92;
+desiredY=radialY*radialWeight+tangentY*.92;
+// Read incoming learner projectiles and dodge their predicted paths.
+for(const b of bul){if(b.owner!==0)continue;const rx=e.x-b.x,ry=e.y-b.y,v2=b.vx*b.vx+b.vy*b.vy;if(v2<.01)continue;const t=clamp(-(rx*b.vx+ry*b.vy)/v2,0,20);const cx=rx+b.vx*t,cy=ry+b.vy*t,miss=Math.hypot(cx,cy);if(t>0.1&&miss<34){const side=(rx*b.vy-ry*b.vx)>=0?1:-1;desiredX+=(-b.vy/Math.sqrt(v2))*side*2.7;desiredY+=(b.vx/Math.sqrt(v2))*side*2.7}}
+// Steer away from nearby walls before contact.
+for(const o of ob){const nx=clamp(e.x,o.x-38,o.x+o.w+38),ny=clamp(e.y,o.y-38,o.y+o.h+38),wx=e.x-nx,wy=e.y-ny,wd=Math.hypot(wx,wy);if(wd<48&&wd>0){desiredX+=wx/wd*(48-wd)/18;desiredY+=wy/wd*(48-wd)/18}}
+if(e.x<55)desiredX+=1.4;if(e.x>W-55)desiredX-=1.4;if(e.y<55)desiredY+=1.4;if(e.y>H-55)desiredY-=1.4;
+const desiredLen=Math.hypot(desiredX,desiredY)||1;desiredX/=desiredLen;desiredY/=desiredLen;
+const moveAngle=Math.atan2(desiredY,desiredX);e.angle=norm(e.angle+clamp(norm(moveAngle-e.angle),-.105,.105));
+e.vx+=desiredX*.115;e.vy+=desiredY*.115;e.vx=clamp(e.vx,-2.35,2.35);e.vy=clamp(e.vy,-2.35,2.35);
+// Turret rotation is independent of hull movement.
+const relativeAim=norm(aimAngle-e.angle);e.turret=norm(e.turret+clamp(norm(relativeAim-e.turret),-.19,.19));
+if(canSee&&Math.abs(norm(e.angle+e.turret-aimAngle))<.17&&e.cool===0&&d<560){
+bul.push({x:e.x+Math.cos(e.angle+e.turret)*19,y:e.y+Math.sin(e.angle+e.turret)*19,vx:Math.cos(e.angle+e.turret)*6.4,vy:Math.sin(e.angle+e.turret)*6.4,owner:1});e.cool=25;
+}
+e.vx*=.94;e.vy*=.94;const oldEX=e.x,oldEY=e.y;e.x=clamp(e.x+e.vx,18,W-18);if(ob.some(o=>rectHit(e.x,e.y,o))){e.x=oldEX;e.vx=0;e.strafeDir*=-1}e.y=clamp(e.y+e.vy,18,H-18);if(ob.some(o=>rectHit(e.x,e.y,o))){e.y=oldEY;e.vy=0;e.strafeDir*=-1}
 for(let i=bul.length-1;i>=0;i--){let b=bul[i];b.x+=b.vx;b.y+=b.vy;if(b.x<0||b.x>W||b.y<0||b.y>H||ob.some(o=>b.x>o.x&&b.x<o.x+o.w&&b.y>o.y&&b.y<o.y+o.h)){bul.splice(i,1);continue}let t=b.owner===0?e:p;if(Math.hypot(b.x-t.x,b.y-t.y)<15){t.hp--;bul.splice(i,1);if(b.owner===0)r+=1.2;else r-=1.5;if(t.hp<=0){done=true;terminal=b.owner===0?1:-1;break}}}
 if(d<100&&los(p.x,p.y,e.x,e.y,ob))r+=.001;
 let ns=obs(p,e,ob);if(done){r+=terminal===1?12:-12}else if(steps>=1400)r-=1;
